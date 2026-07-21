@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,7 @@ type lumeRunOwner struct {
 }
 
 type bootstrapTrust struct {
+	Root      string
 	Dir       string
 	Challenge string
 }
@@ -56,11 +58,18 @@ type lumeVM struct {
 	LocationName   string `json:"locationName"`
 	NetworkMode    string `json:"networkMode"`
 	ProvisioningOp string `json:"provisioningOperation"`
+	VNCURL         string `json:"vncUrl"`
 }
 
 var validPOSIXUser = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9._-]*$`)
 var invalidLogName = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 var validPlatformUUID = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
+
+const (
+	sharedSessionLabel    = "shared_session"
+	sharedHostLeaseLabel  = "shared_host_lease"
+	bootstrapShareDirName = "crabbox-bootstrap"
+)
 
 func newBackend(spec ProviderSpec, cfg Config, rt Runtime) Backend {
 	applyDefaults(&cfg)
@@ -109,7 +118,7 @@ func (b *backend) Spec() ProviderSpec { return b.spec }
 
 func (b *backend) RebindResolvedLeaseTarget(target *LeaseTarget, leaseID string) error {
 	core.UseStoredTestboxKey(&target.SSH, leaseID)
-	if err := core.UseLeaseKnownHosts(&target.SSH, leaseID); err != nil {
+	if err := core.UseLeaseKnownHosts(&target.SSH, knownHostsLeaseID(target.Server.Labels, leaseID)); err != nil {
 		return err
 	}
 	name := strings.TrimSpace(firstNonBlank(target.Server.CloudID, target.Server.Labels["instance"]))
@@ -144,12 +153,23 @@ func configForClaim(cfg Config, claim core.LeaseClaim) Config {
 	if value := strings.TrimSpace(claim.Labels["work_root"]); value != "" {
 		cfg.Lume.WorkRoot = value
 	}
+	if value := strings.TrimSpace(claim.Labels["lume_cpus"]); value != "" {
+		if cpus, err := strconv.Atoi(value); err == nil && cpus >= 0 {
+			cfg.Lume.CPUs = cpus
+		}
+	}
+	if value := strings.TrimSpace(claim.Labels["lume_memory"]); value != "" {
+		cfg.Lume.Memory = value
+	}
 	applyDefaults(&cfg)
 	return cfg
 }
 
 func (b *backend) Acquire(ctx context.Context, req AcquireRequest) (LeaseTarget, error) {
 	cfg := b.configForRun()
+	if strings.TrimSpace(cfg.Lume.SharedHost) != "" {
+		return b.acquireSharedSession(ctx, cfg, req)
+	}
 	if isDirectStoragePath(cfg.Lume.Storage) {
 		return LeaseTarget{}, exit(2, "Lume storage path %q is supported only for existing lease lifecycle; use a registered storage name for new leases", cfg.Lume.Storage)
 	}
@@ -223,6 +243,7 @@ func (b *backend) Acquire(ctx context.Context, req AcquireRequest) (LeaseTarget,
 	labels["ssh_user"] = cfg.Lume.User
 	labels["ssh_port"] = sshPort
 	labels["work_root"] = cfg.Lume.WorkRoot
+	addLumeResourceLabels(labels, cfg)
 	labels["state"] = "provisioning"
 	labels["recovery"] = "clone-pending"
 	labels["run_owner_expected"] = "false"
@@ -350,6 +371,9 @@ func (b *backend) Acquire(ctx context.Context, req AcquireRequest) (LeaseTarget,
 	if err != nil {
 		return LeaseTarget{}, cleanupUnclaimedVM(err)
 	}
+	if err := b.setVMResources(ctx, cfg, name); err != nil {
+		return LeaseTarget{}, cleanupUnclaimedVM(err)
+	}
 	cloneInst, err := b.getInstance(ctx, cfg, name)
 	if err != nil {
 		return LeaseTarget{}, cleanupUnclaimedVM(err)
@@ -456,7 +480,7 @@ func (b *backend) Resolve(ctx context.Context, req ResolveRequest) (LeaseTarget,
 		return LeaseTarget{}, err
 	}
 	if req.Repo.Root != "" && !req.NoLocalStateMutations {
-		if err := core.ClaimLeaseForRepoProviderScopePondEndpoint(claim.LeaseID, claim.Slug, providerName, instanceScope(inst.Name), cfg.Pond, req.Repo.Root, cfg.IdleTimeout, req.Reclaim, lease.Server, lease.SSH); err != nil {
+		if err := core.ClaimLeaseForRepoProviderScopePondEndpoint(claim.LeaseID, claim.Slug, providerName, claimScope(claim, inst.Name), cfg.Pond, req.Repo.Root, cfg.IdleTimeout, req.Reclaim, lease.Server, lease.SSH); err != nil {
 			return LeaseTarget{}, err
 		}
 	}
@@ -465,7 +489,7 @@ func (b *backend) Resolve(ctx context.Context, req ResolveRequest) (LeaseTarget,
 
 func (b *backend) List(ctx context.Context, _ ListRequest) ([]LeaseView, error) {
 	cfg := b.configForRun()
-	claims, err := providerClaims()
+	claims, err := providerClaimList()
 	if err != nil {
 		return nil, err
 	}
@@ -473,29 +497,23 @@ func (b *backend) List(ctx context.Context, _ ListRequest) ([]LeaseView, error) 
 	if err != nil {
 		return nil, err
 	}
+	sort.Slice(claims, func(i, j int) bool { return claims[i].LeaseID < claims[j].LeaseID })
 	views := make([]LeaseView, 0, len(instances)+len(claims))
-	seen := make(map[string]struct{}, len(claims))
-	claimNames := make([]string, 0, len(claims))
-	for name := range claims {
-		claimNames = append(claimNames, name)
-	}
-	sort.Strings(claimNames)
-	for _, name := range claimNames {
-		inst, claim, resolveErr := b.resolveClaimedInstance(ctx, claims[name])
+	claimedInstances := make(map[string]bool, len(claims))
+	for _, claim := range claims {
+		name := instanceNameFromClaim(claim)
+		if name == "" {
+			continue
+		}
+		inst, resolved, resolveErr := b.resolveClaimedInstance(ctx, claim)
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
-		views = append(views, b.serverFromInstance(inst, claim, configForClaim(cfg, claim)))
-		seen[name] = struct{}{}
+		views = append(views, b.serverFromInstance(inst, resolved, configForClaim(cfg, resolved)))
+		claimedInstances[name] = true
 	}
 	for _, inst := range instances {
-		if inst.Name == cfg.Lume.Base {
-			continue
-		}
-		if _, ok := seen[inst.Name]; ok {
-			continue
-		}
-		if !strings.HasPrefix(inst.Name, "crabbox-") {
+		if inst.Name == cfg.Lume.Base || claimedInstances[inst.Name] || !strings.HasPrefix(inst.Name, "crabbox-") {
 			continue
 		}
 		views = append(views, b.serverFromInstance(inst, core.LeaseClaim{}, cfg))
@@ -515,17 +533,21 @@ func (b *backend) Doctor(ctx context.Context, req DoctorRequest) (DoctorResult, 
 	}
 	baseState := "missing"
 	baseOS := ""
-	claims, err := providerClaims()
+	claims, err := providerClaimList()
 	if err != nil {
 		return DoctorResult{}, err
 	}
-	leases := 0
+	available := make(map[string]bool, len(instances))
 	for _, inst := range instances {
+		available[inst.Name] = true
 		if inst.Name == cfg.Lume.Base {
 			baseState = normalizedState(inst.Status)
 			baseOS = strings.TrimSpace(inst.OS)
 		}
-		if inst.Name != cfg.Lume.Base && claims[inst.Name].LeaseID != "" {
+	}
+	leases := 0
+	for _, claim := range claims {
+		if name := instanceNameFromClaim(claim); name != "" && name != cfg.Lume.Base && available[name] {
 			leases++
 		}
 	}
@@ -544,6 +566,128 @@ func (b *backend) Doctor(ctx context.Context, req DoctorRequest) (DoctorResult, 
 	}
 	msg := fmt.Sprintf("cli=ready control_plane=local inventory=ready mutation=false leases=%d runtime=%s base=%s base_state=%s ssh_probe=%s", leases, firstLine(version.Stdout+version.Stderr), cfg.Lume.Base, baseState, probe)
 	return DoctorResult{Provider: providerName, Message: msg}, nil
+}
+
+func (b *backend) NativeVNCEndpoint(ctx context.Context, req core.NativeVNCRequest) (core.NativeVNCEndpoint, error) {
+	leaseID := strings.TrimSpace(req.Lease.LeaseID)
+	if leaseID == "" {
+		return core.NativeVNCEndpoint{}, exit(2, "provider=%s VNC requires an exact lease id", providerName)
+	}
+	claim, ok, exact, err := core.ResolveLeaseClaimForProviderWithExact(leaseID, providerName)
+	if err != nil {
+		return core.NativeVNCEndpoint{}, err
+	}
+	if !ok || !exact || claim.LeaseID != leaseID {
+		return core.NativeVNCEndpoint{}, exit(4, "Lume lease not found: %s", leaseID)
+	}
+	if provider := strings.TrimSpace(req.Lease.Server.Provider); provider != "" && provider != providerName {
+		return core.NativeVNCEndpoint{}, exit(4, "Lume lease %s provider identity changed; retry", leaseID)
+	}
+	if requestedLeaseID := strings.TrimSpace(req.Lease.Server.Labels["lease"]); requestedLeaseID != "" && requestedLeaseID != claim.LeaseID {
+		return core.NativeVNCEndpoint{}, exit(4, "Lume lease %s identity changed; retry", leaseID)
+	}
+	if requestedSlug := strings.TrimSpace(req.Lease.Server.Labels["slug"]); requestedSlug != "" && normalizeLeaseSlug(requestedSlug) != normalizeLeaseSlug(claim.Slug) {
+		return core.NativeVNCEndpoint{}, exit(4, "Lume lease %s slug identity changed; retry", leaseID)
+	}
+	if requestedImmutableID := strings.TrimSpace(req.Lease.Server.ImmutableID); requestedImmutableID != "" && requestedImmutableID != claim.CloudImmutableID {
+		return core.NativeVNCEndpoint{}, exit(4, "Lume lease %s immutable identity changed; retry", leaseID)
+	}
+	name := instanceNameFromClaim(claim)
+	if name == "" {
+		return core.NativeVNCEndpoint{}, exit(4, "Lume lease %s has no instance name in its claim", leaseID)
+	}
+	if requestedName := strings.TrimSpace(firstNonBlank(req.Lease.Server.Labels["instance"], req.Lease.Server.CloudID)); requestedName != "" && requestedName != name {
+		return core.NativeVNCEndpoint{}, exit(4, "Lume lease %s instance identity changed; retry", leaseID)
+	}
+	cfg := configForClaim(b.configForRun(), claim)
+	if err := requireClaimedStorageIdentity(cfg, claim); err != nil {
+		return core.NativeVNCEndpoint{}, err
+	}
+	inst, err := b.getInstanceForNativeVNC(ctx, cfg, name)
+	if err != nil {
+		return core.NativeVNCEndpoint{}, err
+	}
+	if !instanceRunning(inst.Status) {
+		return core.NativeVNCEndpoint{}, exit(5, "Lume VM %s must be running for VNC, found %s", name, blank(normalizedState(inst.Status), "unknown"))
+	}
+	if err := b.verifyClaimedVMIdentity(cfg, inst, claim); err != nil {
+		return core.NativeVNCEndpoint{}, err
+	}
+	rawURL := strings.TrimSpace(inst.VNCURL)
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Scheme != "vnc" || parsed.Host == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.ContainsAny(rawURL, "?#") {
+		return core.NativeVNCEndpoint{}, exit(5, "Lume VM %s returned an invalid VNC endpoint", name)
+	}
+	host := parsed.Hostname()
+	address := net.ParseIP(host)
+	if address == nil || !address.IsLoopback() {
+		return core.NativeVNCEndpoint{}, exit(5, "refusing non-loopback Lume VNC endpoint for VM %s", name)
+	}
+	port := parsed.Port()
+	portNumber, portErr := strconv.Atoi(port)
+	if portErr != nil || portNumber < 1 || portNumber > 65535 {
+		return core.NativeVNCEndpoint{}, exit(5, "Lume VM %s returned an invalid VNC port", name)
+	}
+	if parsed.User == nil {
+		return core.NativeVNCEndpoint{}, exit(5, "Lume VM %s returned a VNC endpoint without credentials", name)
+	}
+	password, ok := parsed.User.Password()
+	if !ok || password == "" {
+		return core.NativeVNCEndpoint{}, exit(5, "Lume VM %s returned a VNC endpoint without a password", name)
+	}
+	username := parsed.User.Username()
+	if len(username) > 256 || len(password) > 4096 || strings.IndexFunc(username+password, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return core.NativeVNCEndpoint{}, exit(5, "Lume VM %s returned invalid VNC credentials", name)
+	}
+	return core.NativeVNCEndpoint{Host: address.String(), Port: port, Username: username, Password: password}, nil
+}
+
+// getInstanceForNativeVNC deliberately omits Lume stdout and stderr from all
+// errors because a failed `lume get` may still emit the credential-bearing URL.
+func (b *backend) getInstanceForNativeVNC(ctx context.Context, cfg Config, name string) (lumeVM, error) {
+	if err := requireDirectStorageAvailable(cfg); err != nil {
+		return lumeVM{}, err
+	}
+	args := []string{"get", name, "--format", "json"}
+	if storage := strings.TrimSpace(cfg.Lume.Storage); storage != "" {
+		args = append(args, "--storage", storage)
+	}
+	result, err := b.lume(ctx, cfg, args, nil, nil)
+	if err != nil {
+		code := result.ExitCode
+		if code == 0 {
+			code = 1
+		}
+		return lumeVM{}, exit(code, "lume get failed while resolving a native VNC endpoint")
+	}
+	instance, err := parseLumeVMForName(result.Stdout, name)
+	if err != nil {
+		return lumeVM{}, exit(4, "Lume VM not found while resolving a native VNC endpoint: %s", name)
+	}
+	return instance, nil
+}
+
+func parseLumeVMForName(output, name string) (lumeVM, error) {
+	var found lumeVM
+	matched := false
+	for offset := 0; offset < len(output); {
+		next := strings.IndexByte(output[offset:], '[')
+		if next < 0 {
+			break
+		}
+		offset += next
+		var instances []lumeVM
+		decoder := json.NewDecoder(strings.NewReader(output[offset:]))
+		if err := decoder.Decode(&instances); err == nil && len(instances) == 1 && instances[0].Name == name {
+			found = instances[0]
+			matched = true
+		}
+		offset++
+	}
+	if !matched {
+		return lumeVM{}, fmt.Errorf("no exact VM JSON object found")
+	}
+	return found, nil
 }
 
 func (b *backend) ReleaseLease(ctx context.Context, req ReleaseLeaseRequest) error {
@@ -580,6 +724,21 @@ func (b *backend) ReleaseLease(ctx context.Context, req ReleaseLeaseRequest) err
 	}
 	if !ok || instanceNameFromClaim(claim) != name {
 		return exit(4, "refusing to delete unclaimed Lume VM %q", name)
+	}
+	if sharedSessionClaim(claim) {
+		return b.releaseSharedSession(ctx, req, claim)
+	}
+	children, err := sharedSessionsForHost(name, claim.LeaseID)
+	if err != nil {
+		return err
+	}
+	if len(children) > 0 {
+		slugs := make([]string, 0, len(children))
+		for _, child := range children {
+			slugs = append(slugs, blank(child.Slug, child.LeaseID))
+		}
+		sort.Strings(slugs)
+		return exit(4, "refusing to stop Lume shared host %q while sessions are active: %s", name, strings.Join(slugs, ", "))
 	}
 	owner, err := ownerForDestruction(claim)
 	if err != nil {
@@ -627,6 +786,9 @@ func (b *backend) ReleaseLease(ctx context.Context, req ReleaseLeaseRequest) err
 }
 
 func (b *backend) ReleaseLeaseMessage(lease LeaseTarget) string {
+	if strings.EqualFold(strings.TrimSpace(lease.Server.Labels[sharedSessionLabel]), "true") {
+		return fmt.Sprintf("released shared lease=%s instance=%s", lease.LeaseID, blank(firstNonBlank(lease.Server.CloudID, lease.Server.Labels["instance"]), "-"))
+	}
 	return fmt.Sprintf("released lease=%s instance=%s", lease.LeaseID, blank(firstNonBlank(lease.Server.CloudID, lease.Server.Labels["instance"]), "-"))
 }
 
@@ -638,10 +800,11 @@ func (b *backend) Cleanup(ctx context.Context, req core.CleanupRequest) error {
 	defer unlockCapacity()
 
 	cfg := b.configForRun()
-	claims, err := providerClaims()
+	claims, err := providerClaimList()
 	if err != nil {
 		return err
 	}
+	sortSharedSessionsFirst(claims)
 	removed := 0
 	checked := 0
 	for _, claim := range claims {
@@ -658,28 +821,58 @@ func (b *backend) Cleanup(ctx context.Context, req core.CleanupRequest) error {
 		if resolveErr != nil {
 			return resolveErr
 		}
-		if claim.Labels["recovery"] == "clone-pending" && normalizedState(inst.Status) != "missing" {
+		missing := normalizedState(inst.Status) == "missing"
+		server := b.serverFromInstance(inst, claim, claimCfg)
+		shouldDelete, reason := shouldCleanup(server, claim, time.Now().UTC())
+		if missing {
+			shouldDelete, reason = true, "instance missing"
+		}
+		if sharedSessionClaim(claim) {
+			if !shouldDelete {
+				continue
+			}
+			if req.DryRun {
+				fmt.Fprintf(b.rt.Stdout, "would remove shared-session name=%s lease=%s reason=%s\n", name, claim.LeaseID, reason)
+				continue
+			}
+			lease := LeaseTarget{LeaseID: claim.LeaseID, Server: server}
+			if err := b.releaseSharedSession(ctx, ReleaseLeaseRequest{Lease: lease}, claim); err != nil {
+				return err
+			}
+			removed++
+			continue
+		}
+		if claim.Labels["recovery"] == "clone-pending" && !missing {
 			claim, inst, resolveErr = b.recoverPendingCloneClaim(ctx, claim)
 			if resolveErr != nil {
 				return resolveErr
 			}
 			claimCfg = configForClaim(cfg, claim)
+			missing = normalizedState(inst.Status) == "missing"
+			server = b.serverFromInstance(inst, claim, claimCfg)
+			shouldDelete, reason = shouldCleanup(server, claim, time.Now().UTC())
 		}
 		owner, ownerErr := ownerForDestruction(claim)
 		if ownerErr != nil {
 			return ownerErr
 		}
-		missing := normalizedState(inst.Status) == "missing"
-		now := time.Now().UTC()
 		if missing && claim.Labels["recovery"] == "clone-pending" {
 			continue
 		}
-		server := b.serverFromInstance(inst, claim, claimCfg)
-		shouldDelete, reason := shouldCleanup(server, claim, now)
 		if missing {
 			shouldDelete, reason = true, "instance missing"
 		}
 		if !shouldDelete {
+			continue
+		}
+		children, childErr := sharedSessionsForHost(name, claim.LeaseID)
+		if childErr != nil {
+			return childErr
+		}
+		if len(children) > 0 {
+			if req.DryRun {
+				fmt.Fprintf(b.rt.Stdout, "would retain shared host name=%s lease=%s active_sessions=%d\n", name, claim.LeaseID, len(children))
+			}
 			continue
 		}
 		if req.DryRun {
@@ -739,7 +932,7 @@ func (b *backend) Touch(_ context.Context, req TouchRequest) (Server, error) {
 	}
 	original := server.Labels
 	server.Labels = touchDirectLeaseLabels(original, b.configForRun(), req.State, time.Now().UTC())
-	for _, key := range []string{"base", "storage", "storage_id", "instance", "ssh_user", "ssh_port", "work_root", "run_owner_expected", "run_owner_pending", "run_launch_token", "run_owner_pid", "run_owner_started_at", "run_owner_start_identity", "run_owner_boot_identity", "run_log"} {
+	for _, key := range []string{"base", "storage", "storage_id", "instance", "ssh_user", "ssh_port", "work_root", "lume_cpus", "lume_memory", sharedSessionLabel, sharedHostLeaseLabel, "run_owner_expected", "run_owner_pending", "run_launch_token", "run_owner_pid", "run_owner_started_at", "run_owner_start_identity", "run_owner_boot_identity", "run_log"} {
 		if value := strings.TrimSpace(original[key]); value != "" {
 			server.Labels[key] = value
 		}
@@ -755,6 +948,28 @@ func (b *backend) cloneVM(ctx context.Context, cfg Config, name string) error {
 	result, err := b.lume(ctx, cfg, args, nil, b.rt.Stderr)
 	if err != nil {
 		return commandError("lume clone", result, err)
+	}
+	return nil
+}
+
+func (b *backend) setVMResources(ctx context.Context, cfg Config, name string) error {
+	memory := strings.TrimSpace(cfg.Lume.Memory)
+	if cfg.Lume.CPUs == 0 && memory == "" {
+		return nil
+	}
+	args := []string{"set", name}
+	if cfg.Lume.CPUs > 0 {
+		args = append(args, "--cpu", strconv.Itoa(cfg.Lume.CPUs))
+	}
+	if memory != "" {
+		args = append(args, "--memory", memory)
+	}
+	if storage := strings.TrimSpace(cfg.Lume.Storage); storage != "" {
+		args = append(args, "--storage", storage)
+	}
+	result, err := b.lume(ctx, cfg, args, nil, b.rt.Stderr)
+	if err != nil {
+		return commandError("lume set", result, err)
 	}
 	return nil
 }
@@ -983,17 +1198,25 @@ func prepareBootstrapTrust(name, user, publicKey string) (bootstrapTrust, error)
 	if strings.Contains(parent, ":") {
 		return bootstrapTrust{}, exit(2, "Lume bootstrap trust directory cannot contain a colon: %s", parent)
 	}
-	dir, err := os.MkdirTemp(parent, safeName+"-*")
+	root, err := os.MkdirTemp(parent, safeName+"-*")
 	if err != nil {
-		return bootstrapTrust{}, exit(2, "create fresh Lume bootstrap trust directory %s: %v", dir, err)
+		return bootstrapTrust{}, exit(2, "create fresh Lume bootstrap trust root: %v", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		_ = os.RemoveAll(dir)
-		return bootstrapTrust{}, exit(2, "secure fresh Lume bootstrap trust directory %s: %v", dir, err)
+	if err := os.Chmod(root, 0o700); err != nil {
+		_ = os.RemoveAll(root)
+		return bootstrapTrust{}, exit(2, "secure fresh Lume bootstrap trust root %s: %v", root, err)
+	}
+	// Stock Lume exposes a single share directly at /Volumes/My Shared Files.
+	// Lume versions that support multiple live shares expose it under the host
+	// directory basename. A stable basename lets the guest hook support both.
+	dir := filepath.Join(root, bootstrapShareDirName)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		_ = os.RemoveAll(root)
+		return bootstrapTrust{}, exit(2, "create Lume bootstrap share directory: %v", err)
 	}
 	challengeBytes := make([]byte, 32)
 	if _, err := rand.Read(challengeBytes); err != nil {
-		_ = os.Remove(dir)
+		_ = os.RemoveAll(root)
 		return bootstrapTrust{}, exit(2, "generate Lume bootstrap trust challenge: %v", err)
 	}
 	challenge := base64.RawURLEncoding.EncodeToString(challengeBytes)
@@ -1004,14 +1227,18 @@ func prepareBootstrapTrust(name, user, publicKey string) (bootstrapTrust, error)
 	}
 	for name, value := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600); err != nil {
-			_ = os.RemoveAll(dir)
+			_ = os.RemoveAll(root)
 			return bootstrapTrust{}, exit(2, "write Lume bootstrap trust input %s: %v", name, err)
 		}
 	}
-	return bootstrapTrust{Dir: dir, Challenge: challenge}, nil
+	return bootstrapTrust{Root: root, Dir: dir, Challenge: challenge}, nil
 }
 
 func removeBootstrapTrust(trust bootstrapTrust) {
+	if trust.Root != "" {
+		_ = os.RemoveAll(trust.Root)
+		return
+	}
 	if trust.Dir != "" {
 		_ = os.RemoveAll(trust.Dir)
 	}
@@ -1602,7 +1829,7 @@ func (b *backend) prepareLease(ctx context.Context, cfg Config, inst lumeVM, cla
 	target.ReadyCheck = "uname -s | grep -qx Darwin && test -d \"$HOME\""
 	target.SSHConfigProxy = true
 	if claim.LeaseID != "" {
-		if err := core.UseLeaseKnownHosts(&target, claim.LeaseID); err != nil {
+		if err := core.UseLeaseKnownHosts(&target, knownHostsLeaseID(claim.Labels, claim.LeaseID)); err != nil {
 			return LeaseTarget{}, err
 		}
 		if err := requireAuthenticatedLumeHostKey(target, claim.Labels["state"], inst.Name); err != nil {
@@ -1708,7 +1935,10 @@ func providerClaims() (map[string]core.LeaseClaim, error) {
 			continue
 		}
 		if name := instanceNameFromClaim(claim); name != "" {
-			out[name] = claim
+			current := out[name]
+			if current.LeaseID == "" || (sharedSessionClaim(current) && !sharedSessionClaim(claim)) {
+				out[name] = claim
+			}
 		}
 	}
 	return out, nil

@@ -89,6 +89,33 @@ type DesktopCredentialResolver interface {
 	ResolveDesktopCredentials(cfg Config, target SSHTarget) (DesktopCredentials, bool, error)
 }
 
+// NativeVNCEndpoint describes a provider-owned VNC listener on the local host.
+// Password is runtime-only secret material and must not be persisted or logged.
+type NativeVNCEndpoint struct {
+	Host     string `json:"host,omitempty"`
+	Port     string `json:"port,omitempty"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"-"`
+}
+
+type NativeVNCRequest struct {
+	Lease LeaseTarget
+}
+
+// NativeVNCBackend supports local VM runtimes whose display listener exists on
+// the Crabbox host rather than inside the SSH guest.
+type NativeVNCBackend interface {
+	Backend
+	NativeVNCEndpoint(ctx context.Context, req NativeVNCRequest) (NativeVNCEndpoint, error)
+}
+
+// NativeVNCProvider marks providers that configure a NativeVNCBackend. This is
+// deliberately separate from FeatureDesktop because it does not imply browser,
+// screenshot, or guest-side desktop provisioning support.
+type NativeVNCProvider interface {
+	NativeVNCBackendEnabled() bool
+}
+
 type ProviderServerTypeProvider interface {
 	ServerTypeForConfig(cfg Config) string
 	ServerTypeForClass(class string) string

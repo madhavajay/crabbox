@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +22,80 @@ import (
 
 	"nhooyr.io/websocket"
 )
+
+type testProviderNativeVNCBackend struct {
+	endpoint NativeVNCEndpoint
+	err      error
+}
+
+func (testProviderNativeVNCBackend) Spec() ProviderSpec {
+	return ProviderSpec{Name: "native-vnc-test"}
+}
+
+func (b testProviderNativeVNCBackend) NativeVNCEndpoint(context.Context, NativeVNCRequest) (NativeVNCEndpoint, error) {
+	return b.endpoint, b.err
+}
+
+func TestProviderNativeVNCURLsKeepCredentialsOutOfSanitizedURL(t *testing.T) {
+	endpoint := NativeVNCEndpoint{Host: "127.0.0.1", Port: "56620", Password: "private value/@"}
+	sanitized, credential, err := providerNativeVNCURLs(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sanitized != "vnc://127.0.0.1:56620" || strings.Contains(sanitized, endpoint.Password) {
+		t.Fatalf("sanitized URL=%q", sanitized)
+	}
+	parsed, err := url.Parse(credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, ok := parsed.User.Password()
+	if !ok || password != endpoint.Password {
+		t.Fatalf("credential URL did not preserve encoded password")
+	}
+	ipv6, _, err := providerNativeVNCURLs(NativeVNCEndpoint{Host: "::1", Port: "5900", Password: "private"})
+	if err != nil || ipv6 != "vnc://[::1]:5900" {
+		t.Fatalf("IPv6 URL=%q err=%v", ipv6, err)
+	}
+}
+
+func TestProviderNativeVNCURLsRejectUnsafeEndpoints(t *testing.T) {
+	for name, endpoint := range map[string]NativeVNCEndpoint{
+		"hostname":     {Host: "localhost", Port: "5900", Password: "private"},
+		"non-loopback": {Host: "192.0.2.10", Port: "5900", Password: "private"},
+		"missing-port": {Host: "127.0.0.1", Password: "private"},
+		"zero-port":    {Host: "127.0.0.1", Port: "0", Password: "private"},
+		"large-port":   {Host: "127.0.0.1", Port: "65536", Password: "private"},
+		"no-password":  {Host: "127.0.0.1", Port: "5900"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := providerNativeVNCURLs(endpoint); err == nil {
+				t.Fatalf("endpoint=%#v was accepted", endpoint)
+			}
+		})
+	}
+}
+
+func TestRunProviderNativeVNCDoesNotPrintPassword(t *testing.T) {
+	const password = "never-print-this-vnc-secret"
+	var stdout bytes.Buffer
+	app := App{Stdout: &stdout, Stderr: io.Discard}
+	lease := LeaseTarget{
+		LeaseID: "cbx_native_vnc",
+		Server:  Server{Provider: "lume", Labels: map[string]string{"slug": "mac-one"}},
+		SSH:     SSHTarget{TargetOS: targetMacOS},
+	}
+	err := app.runProviderNativeVNC(context.Background(), testProviderNativeVNCBackend{
+		endpoint: NativeVNCEndpoint{Host: "127.0.0.1", Port: "56620", Password: password},
+	}, Config{Provider: "lume", TargetOS: targetMacOS}, lease, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := stdout.String()
+	if strings.Contains(got, password) || !strings.Contains(got, "vnc://127.0.0.1:56620") || !strings.Contains(got, "display: provider-native") {
+		t.Fatalf("native VNC output=%q", got)
+	}
+}
 
 func TestVNCNativeHandoffJSONContract(t *testing.T) {
 	var output bytes.Buffer

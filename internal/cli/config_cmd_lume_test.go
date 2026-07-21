@@ -13,13 +13,16 @@ func TestConfigShowIncludesLume(t *testing.T) {
 	cfg.Lume.Storage = "fast"
 	cfg.Lume.User = "builder"
 	cfg.Lume.WorkRoot = "/Users/builder/work"
+	cfg.Lume.SharedHost = "mac-one"
+	cfg.Lume.CPUs = 8
+	cfg.Lume.Memory = "16GB"
 	view, ok := configShowView(cfg)["lume"].(map[string]any)
-	if !ok || view["cliPath"] != "/opt/homebrew/bin/lume" || view["base"] != "macos-golden" || view["storage"] != "fast" || view["workRoot"] != "/Users/builder/work" {
+	if !ok || view["cliPath"] != "/opt/homebrew/bin/lume" || view["base"] != "macos-golden" || view["storage"] != "fast" || view["workRoot"] != "/Users/builder/work" || view["sharedHost"] != "mac-one" || view["cpus"] != 8 || view["memory"] != "16GB" {
 		t.Fatalf("lume view=%#v", view)
 	}
 	var text bytes.Buffer
 	writeConfigShowText(&text, cfg)
-	if !strings.Contains(text.String(), "lume cli=/opt/homebrew/bin/lume base=macos-golden storage=fast user=builder work_root=/Users/builder/work") {
+	if !strings.Contains(text.String(), "lume cli=/opt/homebrew/bin/lume base=macos-golden storage=fast user=builder work_root=/Users/builder/work shared_host=mac-one cpus=8 memory=16GB") {
 		t.Fatalf("config show missing Lume settings: %q", text.String())
 	}
 	text.Reset()

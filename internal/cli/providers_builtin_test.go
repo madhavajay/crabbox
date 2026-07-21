@@ -2208,20 +2208,26 @@ func (testLumeProvider) Spec() ProviderSpec {
 }
 
 type testLumeFlagValues struct {
-	CLIPath  *string
-	Base     *string
-	Storage  *string
-	User     *string
-	WorkRoot *string
+	CLIPath    *string
+	Base       *string
+	Storage    *string
+	User       *string
+	WorkRoot   *string
+	SharedHost *string
+	CPUs       *int
+	Memory     *string
 }
 
 func (testLumeProvider) RegisterFlags(fs *flag.FlagSet, defaults Config) any {
 	return testLumeFlagValues{
-		CLIPath:  fs.String("lume-cli", defaults.Lume.CLIPath, "path to the Lume CLI"),
-		Base:     fs.String("lume-base", defaults.Lume.Base, "stopped Lume VM to clone"),
-		Storage:  fs.String("lume-storage", defaults.Lume.Storage, "Lume storage location"),
-		User:     fs.String("lume-user", defaults.Lume.User, "guest SSH user"),
-		WorkRoot: fs.String("lume-work-root", defaults.Lume.WorkRoot, "guest work root"),
+		CLIPath:    fs.String("lume-cli", defaults.Lume.CLIPath, "path to the Lume CLI"),
+		Base:       fs.String("lume-base", defaults.Lume.Base, "stopped Lume VM to clone"),
+		Storage:    fs.String("lume-storage", defaults.Lume.Storage, "Lume storage location"),
+		User:       fs.String("lume-user", defaults.Lume.User, "guest SSH user"),
+		WorkRoot:   fs.String("lume-work-root", defaults.Lume.WorkRoot, "guest work root"),
+		SharedHost: fs.String("lume-shared-host", defaults.Lume.SharedHost, "dedicated Lume host lease"),
+		CPUs:       fs.Int("lume-cpus", defaults.Lume.CPUs, "Lume clone CPUs"),
+		Memory:     fs.String("lume-memory", defaults.Lume.Memory, "Lume clone memory"),
 	}
 }
 func (testLumeProvider) ApplyFlags(cfg *Config, fs *flag.FlagSet, values any) error {
@@ -2243,6 +2249,15 @@ func (testLumeProvider) ApplyFlags(cfg *Config, fs *flag.FlagSet, values any) er
 	}
 	if flagWasSet(fs, "lume-work-root") {
 		cfg.Lume.WorkRoot = *v.WorkRoot
+	}
+	if flagWasSet(fs, "lume-shared-host") {
+		cfg.Lume.SharedHost = *v.SharedHost
+	}
+	if flagWasSet(fs, "lume-cpus") {
+		cfg.Lume.CPUs = *v.CPUs
+	}
+	if flagWasSet(fs, "lume-memory") {
+		cfg.Lume.Memory = *v.Memory
 	}
 	if cfg.Provider == "local-lume" || cfg.Provider == "lume-macos" {
 		cfg.Provider = "lume"

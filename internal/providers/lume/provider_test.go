@@ -144,7 +144,15 @@ func TestSpecAndAliases(t *testing.T) {
 		}
 	}
 	if spec.Features.Has(core.FeatureDesktop) {
-		t.Fatalf("desktop must remain disabled until Crabbox can bridge Lume's host-side VNC endpoint")
+		t.Fatal("provider-native VNC must not imply guest-side desktop provisioning")
+	}
+	if native, ok := any(p).(core.NativeVNCProvider); !ok || !native.NativeVNCBackendEnabled() {
+		t.Fatal("provider must advertise its host-runtime native VNC backend")
+	}
+	configured, err := p.Configure(core.BaseConfig(), core.Runtime{})
+	must(t, err)
+	if _, ok := configured.(core.NativeVNCBackend); !ok {
+		t.Fatal("configured Lume backend does not implement native VNC")
 	}
 }
 
@@ -225,11 +233,18 @@ func TestFlags(t *testing.T) {
 		"--lume-storage", "external",
 		"--lume-user", "builder",
 		"--lume-work-root", "/Users/builder/work",
+		"--lume-shared-host", "mac-one",
+		"--lume-cpus", "8",
+		"--lume-memory", "16GB",
 	)
 	must(t, err)
-	if cfg.Lume.CLIPath != "/opt/lume/bin/lume" || cfg.Lume.Base != "macos-xcode-golden" || cfg.Lume.Storage != "external" || cfg.Lume.User != "builder" || cfg.WorkRoot != "/Users/builder/work" {
+	if cfg.Lume.CLIPath != "/opt/lume/bin/lume" || cfg.Lume.Base != "macos-xcode-golden" || cfg.Lume.Storage != "external" || cfg.Lume.User != "builder" || cfg.WorkRoot != "/Users/builder/work" || cfg.Lume.SharedHost != "mac-one" || cfg.Lume.CPUs != 8 || cfg.Lume.Memory != "16GB" {
 		t.Fatalf("unexpected lume config: %#v workRoot=%q", cfg.Lume, cfg.WorkRoot)
 	}
+	_, err = applyTestFlags(t, configFor(), "--lume-cpus", "-1")
+	want(t, err, "CPU count must be non-negative")
+	_, err = applyTestFlags(t, configFor(), "--lume-memory", "sixteen")
+	want(t, err, "memory must be a positive size")
 }
 
 func TestDoctorStoppedBase(t *testing.T) {
@@ -418,7 +433,10 @@ func TestAcquireControllerAcceptancePrecedesNormalClaimPublication(t *testing.T)
 		}
 	}}
 	accepted := false
-	_, err := backendFor(configFor(), runner).Acquire(bg, core.AcquireRequest{
+	cfg := configFor()
+	cfg.Lume.CPUs = 8
+	cfg.Lume.Memory = "16GB"
+	_, err := backendFor(cfg, runner).Acquire(bg, core.AcquireRequest{
 		Repo:             core.Repo{Root: t.TempDir()},
 		RequestedLeaseID: leaseID,
 		RequestedSlug:    "controller-acceptance",
@@ -428,8 +446,17 @@ func TestAcquireControllerAcceptancePrecedesNormalClaimPublication(t *testing.T)
 				t.Fatal("OnAcquired received no immutable identity")
 			}
 			pending, ok, claimErr := resolveLeaseClaimForProvider(leaseID)
-			if claimErr != nil || !ok || pending.Labels["recovery"] != "clone-pending" || pending.CloudImmutableID != "" {
+			if claimErr != nil || !ok || pending.Labels["recovery"] != "clone-pending" || pending.CloudImmutableID != "" || pending.Labels["lume_cpus"] != "8" || pending.Labels["lume_memory"] != "16GB" {
 				t.Fatalf("claim during OnAcquired=%#v ok=%v err=%v", pending, ok, claimErr)
+			}
+			setSeen := false
+			for _, call := range runner.calls {
+				if len(call.Args) > 0 && call.Args[0] == "set" {
+					setSeen = strings.Join(call.Args, "\x00") == "set\x00"+name+"\x00--cpu\x008\x00--memory\x0016GB\x00--storage\x00"+storage
+				}
+			}
+			if !setSeen {
+				t.Fatalf("clone sizing did not run before acceptance: %#v", runner.calls)
 			}
 			return errors.New("controller rejected identity")
 		},
@@ -1202,6 +1229,30 @@ func TestCloneUsesStorage(t *testing.T) {
 	}
 }
 
+func TestSetVMResourcesUsesStoppedCloneStorage(t *testing.T) {
+	cfg := configFor()
+	cfg.Lume.Storage = "/Volumes/VMs"
+	cfg.Lume.CPUs = 8
+	cfg.Lume.Memory = "16GB"
+	runner := &fake{responses: results{}}
+	b := backendFor(cfg, runner)
+	must(t, b.setVMResources(bg, b.configForRun(), "worker-1"))
+	if len(runner.calls) != 1 {
+		t.Fatalf("calls=%d", len(runner.calls))
+	}
+	want := "set\x00worker-1\x00--cpu\x008\x00--memory\x0016GB\x00--storage\x00/Volumes/VMs"
+	if got := strings.Join(runner.calls[0].Args, "\x00"); got != want {
+		t.Fatalf("set args=%q want %q", got, want)
+	}
+
+	runner.calls = nil
+	cfg.Lume.CPUs, cfg.Lume.Memory = 0, ""
+	must(t, b.setVMResources(bg, cfg, "worker-1"))
+	if len(runner.calls) != 0 {
+		t.Fatalf("inherit sizing invoked Lume: %#v", runner.calls)
+	}
+}
+
 func TestBootstrapKeyOnly(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	publicKey := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest crabbox-test"
@@ -1213,6 +1264,9 @@ func TestBootstrapKeyOnly(t *testing.T) {
 	defer removeBootstrapTrust(secondTrust)
 	if secondTrust.Dir == trust.Dir {
 		t.Fatalf("bootstrap directories were reused: %s", trust.Dir)
+	}
+	if filepath.Base(trust.Dir) != bootstrapShareDirName || filepath.Dir(trust.Dir) != trust.Root {
+		t.Fatalf("bootstrap share=%q root=%q", trust.Dir, trust.Root)
 	}
 	info, err := os.Stat(trust.Dir)
 	if err != nil || info.Mode().Perm() != 0o700 {

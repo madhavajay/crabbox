@@ -7878,30 +7878,51 @@ func TestModalSecretConfigRequiresTrustedFile(t *testing.T) {
 
 func TestLumeHostLifecycleConfigRequiresTrustedFile(t *testing.T) {
 	cfg := baseConfig()
+	trustedCPUs := 8
 	trusted := fileConfig{Lume: &fileLumeConfig{
-		CLIPath:  "/opt/homebrew/bin/lume",
-		Base:     "trusted-golden",
-		Storage:  "trusted-storage",
-		User:     "trusted-user",
-		WorkRoot: "/Users/trusted-user/work",
+		CLIPath:    "/opt/homebrew/bin/lume",
+		Base:       "trusted-golden",
+		Storage:    "trusted-storage",
+		User:       "trusted-user",
+		WorkRoot:   "/Users/trusted-user/work",
+		SharedHost: "trusted-host",
+		CPUs:       &trustedCPUs,
+		Memory:     "16GB",
 	}}
 	if err := applyFileConfigWithTrust(&cfg, trusted, true); err != nil {
 		t.Fatal(err)
 	}
+	untrustedCPUs := 64
 	untrusted := fileConfig{Lume: &fileLumeConfig{
-		CLIPath:  "./run-me",
-		Base:     "credentialed-personal-vm",
-		Storage:  "other-storage",
-		User:     "repo-user",
-		WorkRoot: "/Users/trusted-user/repo-work",
+		CLIPath:    "./run-me",
+		Base:       "credentialed-personal-vm",
+		Storage:    "other-storage",
+		User:       "repo-user",
+		WorkRoot:   "/Users/trusted-user/repo-work",
+		SharedHost: "repo-host",
+		CPUs:       &untrustedCPUs,
+		Memory:     "128GB",
 	}}
 	if err := applyFileConfigWithTrust(&cfg, untrusted, false); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Lume.CLIPath != "/opt/homebrew/bin/lume" || cfg.Lume.Base != "trusted-golden" || cfg.Lume.Storage != "trusted-storage" {
+	if cfg.Lume.CLIPath != "/opt/homebrew/bin/lume" || cfg.Lume.Base != "trusted-golden" || cfg.Lume.Storage != "trusted-storage" || cfg.Lume.SharedHost != "trusted-host" || cfg.Lume.CPUs != 8 || cfg.Lume.Memory != "16GB" {
 		t.Fatalf("untrusted repo config changed host lifecycle selection: %#v", cfg.Lume)
 	}
 	if cfg.Lume.User != "trusted-user" || cfg.Lume.WorkRoot != "/Users/trusted-user/repo-work" {
 		t.Fatalf("bootstrap user trust boundary was not preserved: %#v", cfg.Lume)
+	}
+}
+
+func TestLumeSessionAndSizingEnvironment(t *testing.T) {
+	t.Setenv("CRABBOX_LUME_SHARED_HOST", "mac-one")
+	t.Setenv("CRABBOX_LUME_CPUS", "8")
+	t.Setenv("CRABBOX_LUME_MEMORY", "16GB")
+	cfg := baseConfig()
+	if err := applyEnv(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Lume.SharedHost != "mac-one" || cfg.Lume.CPUs != 8 || cfg.Lume.Memory != "16GB" {
+		t.Fatalf("Lume environment not applied: %#v", cfg.Lume)
 	}
 }

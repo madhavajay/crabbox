@@ -64,6 +64,11 @@ func (a App) vnc(ctx context.Context, args []string) error {
 	if err := applyProviderFlags(&cfg, fs, providerFlags); err != nil {
 		return err
 	}
+	if nativeVNCProviderEnabled(cfg.Provider) {
+		// Provider-native VNC is a host-runtime endpoint, not guest desktop
+		// provisioning. Keep FeatureDesktop enforcement out of this route.
+		cfg.Desktop = false
+	}
 	if isBlacksmithProvider(cfg.Provider) {
 		return exit(2, "desktop/VNC is not supported for provider=%s; Blacksmith owns machine connectivity", cfg.Provider)
 	}
@@ -76,6 +81,25 @@ func (a App) vnc(ctx context.Context, args []string) error {
 	server, target, leaseID, err := a.resolveNetworkLeaseTargetForRepo(ctx, cfg, *id, true, *reclaim)
 	if err != nil {
 		return err
+	}
+	nativeBackend, providerNativeVNC, err := nativeVNCBackendForLease(cfg, server, a)
+	if err != nil {
+		return err
+	}
+	if providerNativeVNC {
+		if *nativeHandoff {
+			return exit(2, "--native-handoff is not supported for provider-native VNC")
+		}
+		if *localPort != "" {
+			return exit(2, "--local-port is not supported for provider-native VNC; the provider already owns a loopback listener")
+		}
+		if *hostManaged {
+			return exit(2, "--host-managed applies only to static SSH hosts, not provider-native VNC")
+		}
+		if err := a.claimAndTouchLeaseTarget(ctx, cfg, server, target, leaseID, *reclaim); err != nil {
+			return err
+		}
+		return a.runProviderNativeVNC(ctx, nativeBackend, cfg, LeaseTarget{Server: server, SSH: target, LeaseID: leaseID}, *openClient)
 	}
 	if err := enforceManagedLeaseCapabilities(cfg, server, leaseID); err != nil {
 		return err
@@ -160,6 +184,82 @@ func (a App) vnc(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.Stdout, "Keep the tunnel process running while connected.")
 	}
 	return nil
+}
+
+func nativeVNCBackendForLease(cfg Config, server Server, a App) (NativeVNCBackend, bool, error) {
+	providerName := firstNonBlank(server.Provider, cfg.Provider)
+	provider, err := ProviderFor(providerName)
+	if err != nil {
+		return nil, false, err
+	}
+	if !nativeVNCProviderEnabled(provider.Name()) {
+		return nil, false, nil
+	}
+	cfg.Provider = provider.Name()
+	cfg.Desktop = false
+	backend, err := loadBackend(cfg, runtimeForApp(a))
+	if err != nil {
+		return nil, false, err
+	}
+	nativeBackend, ok := backend.(NativeVNCBackend)
+	if !ok {
+		return nil, false, exit(2, "provider=%s advertises native VNC but its backend does not implement it", provider.Name())
+	}
+	return nativeBackend, true, nil
+}
+
+func nativeVNCProviderEnabled(providerName string) bool {
+	provider, err := ProviderFor(providerName)
+	if err != nil {
+		return false
+	}
+	nativeProvider, ok := provider.(NativeVNCProvider)
+	return ok && nativeProvider.NativeVNCBackendEnabled()
+}
+
+func (a App) runProviderNativeVNC(ctx context.Context, backend NativeVNCBackend, cfg Config, lease LeaseTarget, openClient bool) error {
+	endpoint, err := backend.NativeVNCEndpoint(ctx, NativeVNCRequest{Lease: lease})
+	if err != nil {
+		return err
+	}
+	sanitizedURL, credentialURL, err := providerNativeVNCURLs(endpoint)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Stdout, "lease: %s slug=%s provider=%s target=%s\n", lease.LeaseID, blank(serverSlug(lease.Server), "-"), blank(lease.Server.Provider, cfg.Provider), blank(lease.SSH.TargetOS, cfg.TargetOS))
+	fmt.Fprintln(a.Stdout, "managed: true")
+	fmt.Fprintln(a.Stdout, "display: provider-native")
+	fmt.Fprintln(a.Stdout, "vnc:")
+	fmt.Fprintf(a.Stdout, "  %s\n", sanitizedURL)
+	if !openClient {
+		return nil
+	}
+	if err := openLocalURLWithEnvironment(credentialURL, lease.SSH.ChildEnvDenylist...); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Stdout, "opened: %s\n", sanitizedURL)
+	return nil
+}
+
+func providerNativeVNCURLs(endpoint NativeVNCEndpoint) (string, string, error) {
+	host := strings.TrimSpace(endpoint.Host)
+	address := net.ParseIP(host)
+	if address == nil || !address.IsLoopback() {
+		return "", "", exit(5, "provider-native VNC endpoint must use an IP loopback host")
+	}
+	host = address.String()
+	port := strings.TrimSpace(endpoint.Port)
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return "", "", exit(5, "provider-native VNC endpoint has an invalid port")
+	}
+	if endpoint.Password == "" || len(endpoint.Password) > 4096 || len(endpoint.Username) > 256 || strings.IndexFunc(endpoint.Username+endpoint.Password, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return "", "", exit(5, "provider-native VNC endpoint has invalid credentials")
+	}
+	base := url.URL{Scheme: "vnc", Host: net.JoinHostPort(host, port)}
+	sanitizedURL := base.String()
+	base.User = url.UserPassword(endpoint.Username, endpoint.Password)
+	return sanitizedURL, base.String(), nil
 }
 
 func writeVNCCredentials(w io.Writer, cfg Config, target SSHTarget, endpoint vncEndpoint, staticHostVNC bool, credentials rfbCredentials) {

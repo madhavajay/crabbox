@@ -25,9 +25,10 @@ test("Lume image hooks preserve the secure bootstrap contract", async () => {
     "Lume first-boot identity hook did not become ready"]);
   for (const pattern of [/<string>dev\.crabbox\.lume-firstboot<\/string>/,
     /<string>\/usr\/local\/libexec\/crabbox-lume-firstboot<\/string>/, /<key>RunAtLoad<\/key>\s*<true\/>/,
-    /<key>SuccessfulExit<\/key>\s*<false\/>/, /<key>PathState<\/key>[\s\S]*\/Volumes\/My Shared Files\/challenge/])
+    /<key>SuccessfulExit<\/key>\s*<false\/>/, /<key>PathState<\/key>[\s\S]*\/Volumes\/My Shared Files\/challenge/,
+    /<key>PathState<\/key>[\s\S]*\/Volumes\/My Shared Files\/crabbox-bootstrap\/challenge/])
     assert.match(daemon, pattern);
-  contains(boot, ['trust_mount="/Volumes/My Shared Files"', '/bin/rm -f "$challenge_path"',
+  contains(boot, ['trust_root="/Volumes/My Shared Files"', 'trust_mount="$trust_root/crabbox-bootstrap"', '/bin/rm -f "$challenge_path"',
     'dscl . -read "/Users/$ssh_user" NFSHomeDirectory', 'authorized_key_path" "$ssh_home/.ssh/authorized_keys',
     "ssh-rsa|ecdsa-sha2-nistp", "AuthenticationMethods publickey", "PasswordAuthentication no", "AuthorizedKeysFile none",
     "AuthorizedKeysCommand none", "TrustedUserCAKeys none", "AllowUsers $ssh_user", "challenge_processed=true",

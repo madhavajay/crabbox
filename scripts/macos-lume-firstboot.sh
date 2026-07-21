@@ -3,7 +3,14 @@ set -euo pipefail
 
 marker="/var/db/crabbox-lume-machine-id"
 lease_user_marker="/var/db/crabbox-lume-ssh-user"
-trust_mount="/Volumes/My Shared Files"
+trust_root="/Volumes/My Shared Files"
+trust_mount="$trust_root"
+# Stock Lume exposes one shared directory directly. Versions supporting
+# multiple live shares expose each directory under its basename.
+if [[ ! -r "$trust_mount/challenge" ]] &&
+  [[ -r "$trust_root/crabbox-bootstrap/challenge" ]]; then
+  trust_mount="$trust_root/crabbox-bootstrap"
+fi
 challenge_path="$trust_mount/challenge"
 identity_path="$trust_mount/identity"
 ssh_user_path="$trust_mount/ssh_user"

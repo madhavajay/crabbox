@@ -1333,11 +1333,14 @@ type TartConfig struct {
 }
 
 type LumeConfig struct {
-	CLIPath  string
-	Base     string
-	Storage  string
-	User     string
-	WorkRoot string
+	CLIPath    string
+	Base       string
+	Storage    string
+	User       string
+	WorkRoot   string
+	SharedHost string
+	CPUs       int
+	Memory     string
 }
 
 type HyperVConfig struct {
@@ -4616,11 +4619,14 @@ type fileTartConfig struct {
 }
 
 type fileLumeConfig struct {
-	CLIPath  string `yaml:"cliPath,omitempty"`
-	Base     string `yaml:"base,omitempty"`
-	Storage  string `yaml:"storage,omitempty"`
-	User     string `yaml:"user,omitempty"`
-	WorkRoot string `yaml:"workRoot,omitempty"`
+	CLIPath    string `yaml:"cliPath,omitempty"`
+	Base       string `yaml:"base,omitempty"`
+	Storage    string `yaml:"storage,omitempty"`
+	User       string `yaml:"user,omitempty"`
+	WorkRoot   string `yaml:"workRoot,omitempty"`
+	SharedHost string `yaml:"sharedHost,omitempty"`
+	CPUs       *int   `yaml:"cpus,omitempty"`
+	Memory     string `yaml:"memory,omitempty"`
 }
 
 type fileHyperVConfig struct {
@@ -7652,6 +7658,15 @@ func applyFileConfigWithTrust(cfg *Config, file fileConfig, trusted bool) error 
 			if file.Lume.User != "" {
 				cfg.Lume.User = file.Lume.User
 			}
+			if file.Lume.SharedHost != "" {
+				cfg.Lume.SharedHost = file.Lume.SharedHost
+			}
+			if file.Lume.CPUs != nil {
+				cfg.Lume.CPUs = *file.Lume.CPUs
+			}
+			if file.Lume.Memory != "" {
+				cfg.Lume.Memory = file.Lume.Memory
+			}
 		}
 		if file.Lume.WorkRoot != "" {
 			cfg.Lume.WorkRoot = file.Lume.WorkRoot
@@ -9614,6 +9629,9 @@ func applyEnv(cfg *Config) error {
 	cfg.Lume.Storage = getenv("CRABBOX_LUME_STORAGE", cfg.Lume.Storage)
 	cfg.Lume.User = getenv("CRABBOX_LUME_USER", cfg.Lume.User)
 	cfg.Lume.WorkRoot = getenv("CRABBOX_LUME_WORK_ROOT", cfg.Lume.WorkRoot)
+	cfg.Lume.SharedHost = getenv("CRABBOX_LUME_SHARED_HOST", cfg.Lume.SharedHost)
+	cfg.Lume.CPUs = getenvInt("CRABBOX_LUME_CPUS", cfg.Lume.CPUs)
+	cfg.Lume.Memory = getenv("CRABBOX_LUME_MEMORY", cfg.Lume.Memory)
 	cfg.HyperV.Image = getenv("CRABBOX_HYPERV_IMAGE", cfg.HyperV.Image)
 	cfg.HyperV.User = getenv("CRABBOX_HYPERV_USER", cfg.HyperV.User)
 	cfg.HyperV.WorkRoot = getenv("CRABBOX_HYPERV_WORK_ROOT", cfg.HyperV.WorkRoot)

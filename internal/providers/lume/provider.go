@@ -16,6 +16,8 @@ func (Provider) Name() string { return providerName }
 
 func (Provider) Aliases() []string { return []string{"local-lume", "lume-macos"} }
 
+func (Provider) NativeVNCBackendEnabled() bool { return true }
+
 func (Provider) Spec() core.ProviderSpec {
 	return core.ProviderSpec{
 		Name:        providerName,
