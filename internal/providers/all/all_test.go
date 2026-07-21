@@ -1371,6 +1371,7 @@ func allBuiltInProviderNames() []string {
 		"tensorlake",
 		"unikraft-cloud",
 		"upstash-box",
+		"utm",
 		"vast",
 		"vercel-sandbox",
 		"vultr",

@@ -196,6 +196,32 @@ func TestValidateProviderTargetRejectsTartExplicitAMD64(t *testing.T) {
 	}
 }
 
+func TestValidateProviderTargetDefaultsUTMWindowsToARM64(t *testing.T) {
+	cfg := baseConfig()
+	cfg.Provider = "utm"
+	cfg.TargetOS = targetWindows
+	cfg.WindowsMode = windowsModeNormal
+	if got := effectiveArchitectureForConfig(cfg); got != ArchitectureARM64 {
+		t.Fatalf("effective architecture=%q want arm64", got)
+	}
+	if err := validateProviderTarget(cfg); err != nil {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestValidateProviderTargetRejectsUTMExplicitAMD64(t *testing.T) {
+	cfg := baseConfig()
+	cfg.Provider = "utm"
+	cfg.TargetOS = targetWindows
+	cfg.WindowsMode = windowsModeNormal
+	cfg.Architecture = ArchitectureAMD64
+	cfg.architectureExplicit = true
+	err := validateProviderTarget(cfg)
+	if err == nil || !strings.Contains(err.Error(), "supports architecture=arm64 only") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestValidateProviderTargetAllowsLumeMacOSARM64(t *testing.T) {
 	cfg := baseConfig()
 	cfg.Provider = "lume"

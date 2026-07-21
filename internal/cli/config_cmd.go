@@ -590,6 +590,18 @@ func configShowView(cfg Config) map[string]any {
 			"disk":          cfg.Multipass.Disk,
 			"launchTimeout": cfg.Multipass.LaunchTimeout.String(),
 		},
+		"utm": map[string]any{
+			"cliPath":          cfg.UTM.CLIPath,
+			"template":         cfg.UTM.Template,
+			"user":             cfg.UTM.User,
+			"workRoot":         cfg.UTM.WorkRoot,
+			"cpus":             cfg.UTM.CPUs,
+			"memoryMiB":        cfg.UTM.MemoryMiB,
+			"startupTimeout":   cfg.UTM.StartupTimeout.String(),
+			"shutdownTimeout":  cfg.UTM.ShutdownTimeout.String(),
+			"bootstrapKey":     cfg.UTM.BootstrapKey,
+			"templateManifest": cfg.UTM.TemplateManifest,
+		},
 		"tart": map[string]any{
 			"image":    cfg.Tart.Image,
 			"user":     cfg.Tart.User,
@@ -779,6 +791,7 @@ func writeConfigShowText(w io.Writer, cfg Config) {
 	fmt.Fprintf(w, "mxc cli=%s version=%s containment=%s network=%s readonly_paths=%d readwrite_paths=%d allowed_hosts=%d blocked_hosts=%d allow_dacl_mutation=%t allow_windows_ui=%t experimental=%t\n", cfg.MXC.CLIPath, cfg.MXC.Version, cfg.MXC.Containment, cfg.MXC.Network, len(cfg.MXC.ReadOnlyPaths), len(cfg.MXC.ReadWritePaths), len(cfg.MXC.AllowedHosts), len(cfg.MXC.BlockedHosts), cfg.MXC.AllowDACLMutation, cfg.MXC.AllowWindowsUI, cfg.MXC.Experimental)
 	fmt.Fprintf(w, "docker_sandbox cli=%s agent=%s template=%s cpus=%g memory=%s clone=%t workdir=%s extra_workspaces=%s mcp=%s kit=%s\n", cfg.DockerSandbox.CLIPath, cfg.DockerSandbox.Agent, blank(cfg.DockerSandbox.Template, "-"), cfg.DockerSandbox.CPUs, blank(cfg.DockerSandbox.Memory, "-"), cfg.DockerSandbox.Clone, blank(cfg.DockerSandbox.Workdir, "-"), blank(strings.Join(cfg.DockerSandbox.ExtraWorkspaces, ","), "-"), blank(strings.Join(cfg.DockerSandbox.MCP, ","), "-"), blank(strings.Join(cfg.DockerSandbox.Kit, ","), "-"))
 	fmt.Fprintf(w, "multipass cli=%s image=%s user=%s work_root=%s cpus=%d memory=%s disk=%s launch_timeout=%s\n", cfg.Multipass.CLIPath, cfg.Multipass.Image, cfg.Multipass.User, cfg.Multipass.WorkRoot, cfg.Multipass.CPUs, blank(cfg.Multipass.Memory, "-"), blank(cfg.Multipass.Disk, "-"), cfg.Multipass.LaunchTimeout)
+	fmt.Fprintf(w, "utm cli=%s template=%s user=%s work_root=%s cpus=%d memory_mib=%d startup_timeout=%s shutdown_timeout=%s bootstrap_key=%s template_manifest=%s\n", cfg.UTM.CLIPath, blank(cfg.UTM.Template, "-"), cfg.UTM.User, cfg.UTM.WorkRoot, cfg.UTM.CPUs, cfg.UTM.MemoryMiB, cfg.UTM.StartupTimeout, cfg.UTM.ShutdownTimeout, blank(cfg.UTM.BootstrapKey, "-"), blank(cfg.UTM.TemplateManifest, "-"))
 	fmt.Fprintf(w, "tart image=%s user=%s work_root=%s cpus=%d memory=%d disk=%d\n", cfg.Tart.Image, cfg.Tart.User, cfg.Tart.WorkRoot, cfg.Tart.CPUs, cfg.Tart.Memory, cfg.Tart.Disk)
 	fmt.Fprintf(w, "lume cli=%s base=%s storage=%s user=%s work_root=%s\n", cfg.Lume.CLIPath, cfg.Lume.Base, blank(cfg.Lume.Storage, "default"), cfg.Lume.User, cfg.Lume.WorkRoot)
 	fmt.Fprintf(w, "cloudflare api_url=%s workdir=%s auth=%s\n", blank(redactedConfigURL(cfg.Cloudflare.APIURL), "-"), cfg.Cloudflare.Workdir, tokenState(cfg.Cloudflare.Token))

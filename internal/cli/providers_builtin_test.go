@@ -54,6 +54,7 @@ func init() {
 	RegisterProvider(testTartProvider{})
 	RegisterProvider(testLumeProvider{})
 	RegisterProvider(testHyperVProvider{})
+	RegisterProvider(testUTMProvider{})
 	RegisterProvider(testParallelsProvider{})
 	RegisterProvider(testWandbProvider{})
 	RegisterProvider(testServiceControlProvider{})
@@ -2303,6 +2304,26 @@ func (testHyperVProvider) ApplyFlags(cfg *Config, fs *flag.FlagSet, values any) 
 	return nil
 }
 func (p testHyperVProvider) Configure(cfg Config, rt Runtime) (Backend, error) {
+	return testSSHBackend{spec: p.Spec()}, nil
+}
+
+type testUTMProvider struct{}
+
+func (testUTMProvider) Name() string      { return "utm" }
+func (testUTMProvider) Aliases() []string { return []string{"utm-windows", "utm-win11"} }
+func (testUTMProvider) Spec() ProviderSpec {
+	return ProviderSpec{
+		Name:        "utm",
+		Family:      "local-vm",
+		Kind:        ProviderKindSSHLease,
+		Targets:     []TargetSpec{{OS: targetWindows, WindowsMode: windowsModeNormal}},
+		Features:    FeatureSet{FeatureSSH, FeatureCrabboxSync, FeatureCleanup},
+		Coordinator: CoordinatorNever,
+	}
+}
+func (testUTMProvider) RegisterFlags(*flag.FlagSet, Config) any      { return noProviderFlags{} }
+func (testUTMProvider) ApplyFlags(*Config, *flag.FlagSet, any) error { return nil }
+func (p testUTMProvider) Configure(Config, Runtime) (Backend, error) {
 	return testSSHBackend{spec: p.Spec()}, nil
 }
 

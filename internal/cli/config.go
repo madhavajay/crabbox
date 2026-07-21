@@ -244,6 +244,7 @@ type Config struct {
 	tartMemoryExplicit            bool
 	Lume                          LumeConfig
 	HyperV                        HyperVConfig
+	UTM                           UTMConfig
 	WindowsSandbox                WindowsSandboxConfig
 	Tailscale                     TailscaleConfig
 	Static                        StaticConfig
@@ -1349,6 +1350,19 @@ type HyperVConfig struct {
 	Switch        string
 	GuestPassword string
 	InitPassword  bool
+}
+
+type UTMConfig struct {
+	CLIPath          string
+	Template         string
+	User             string
+	WorkRoot         string
+	CPUs             int
+	MemoryMiB        int
+	StartupTimeout   time.Duration
+	ShutdownTimeout  time.Duration
+	BootstrapKey     string
+	TemplateManifest string
 }
 
 type WindowsSandboxConfig struct {
@@ -2650,6 +2664,10 @@ func IsTargetExplicit(cfg *Config) bool {
 	return cfg.targetExplicit
 }
 
+func ExplicitWindowsMode(cfg *Config) string {
+	return cfg.explicitWindowsMode
+}
+
 func MarkTargetExplicit(cfg *Config) {
 	cfg.targetExplicit = true
 	cfg.credentialProvenance.externalDesktopTarget = credentialSourceFlag
@@ -3324,6 +3342,15 @@ func baseConfig() Config {
 			Memory:   8192,
 			Switch:   "Default Switch",
 		},
+		UTM: UTMConfig{
+			CLIPath:         "utmctl",
+			User:            "crabbox",
+			WorkRoot:        defaultWindowsWorkRoot,
+			CPUs:            6,
+			MemoryMiB:       16384,
+			StartupTimeout:  10 * time.Minute,
+			ShutdownTimeout: 2 * time.Minute,
+		},
 		WindowsSandbox: WindowsSandboxConfig{
 			Workdir:            `C:\crabbox-work`,
 			Networking:         "Enable",
@@ -3451,6 +3478,7 @@ type fileConfig struct {
 	Tart                     *fileTartConfig                     `yaml:"tart,omitempty"`
 	Lume                     *fileLumeConfig                     `yaml:"lume,omitempty"`
 	HyperV                   *fileHyperVConfig                   `yaml:"hyperv,omitempty"`
+	UTM                      *fileUTMConfig                      `yaml:"utm,omitempty"`
 	WindowsSandbox           *fileWindowsSandboxConfig           `yaml:"windowsSandbox,omitempty"`
 	Tailscale                *fileTailscaleConfig                `yaml:"tailscale,omitempty"`
 	Static                   *fileStaticConfig                   `yaml:"static,omitempty"`
@@ -4632,6 +4660,19 @@ type fileHyperVConfig struct {
 	Switch        string `yaml:"switch,omitempty"`
 	GuestPassword string `yaml:"guestPassword,omitempty"`
 	InitPassword  *bool  `yaml:"initPassword,omitempty"`
+}
+
+type fileUTMConfig struct {
+	CLIPath          string `yaml:"cliPath,omitempty"`
+	Template         string `yaml:"template,omitempty"`
+	User             string `yaml:"user,omitempty"`
+	WorkRoot         string `yaml:"workRoot,omitempty"`
+	CPUs             int    `yaml:"cpus,omitempty"`
+	MemoryMiB        int    `yaml:"memoryMiB,omitempty"`
+	StartupTimeout   string `yaml:"startupTimeout,omitempty"`
+	ShutdownTimeout  string `yaml:"shutdownTimeout,omitempty"`
+	BootstrapKey     string `yaml:"bootstrapKey,omitempty"`
+	TemplateManifest string `yaml:"templateManifest,omitempty"`
 }
 
 type fileWindowsSandboxConfig struct {
@@ -7683,6 +7724,38 @@ func applyFileConfigWithTrust(cfg *Config, file fileConfig, trusted bool) error 
 			cfg.HyperV.InitPassword = *file.HyperV.InitPassword
 		}
 	}
+	if file.UTM != nil && trusted {
+		if file.UTM.CLIPath != "" {
+			cfg.UTM.CLIPath = expandUserPath(file.UTM.CLIPath)
+		}
+		if file.UTM.Template != "" {
+			cfg.UTM.Template = file.UTM.Template
+		}
+		if file.UTM.User != "" {
+			cfg.UTM.User = file.UTM.User
+		}
+		if file.UTM.WorkRoot != "" {
+			cfg.UTM.WorkRoot = file.UTM.WorkRoot
+		}
+		if file.UTM.CPUs > 0 {
+			cfg.UTM.CPUs = file.UTM.CPUs
+		}
+		if file.UTM.MemoryMiB > 0 {
+			cfg.UTM.MemoryMiB = file.UTM.MemoryMiB
+		}
+		if file.UTM.StartupTimeout != "" {
+			applyLeaseDuration(&cfg.UTM.StartupTimeout, file.UTM.StartupTimeout)
+		}
+		if file.UTM.ShutdownTimeout != "" {
+			applyLeaseDuration(&cfg.UTM.ShutdownTimeout, file.UTM.ShutdownTimeout)
+		}
+		if file.UTM.BootstrapKey != "" {
+			cfg.UTM.BootstrapKey = expandUserPath(file.UTM.BootstrapKey)
+		}
+		if file.UTM.TemplateManifest != "" {
+			cfg.UTM.TemplateManifest = expandUserPath(file.UTM.TemplateManifest)
+		}
+	}
 	if file.WindowsSandbox != nil {
 		if file.WindowsSandbox.Workdir != "" {
 			cfg.WindowsSandbox.Workdir = file.WindowsSandbox.Workdir
@@ -9624,6 +9697,20 @@ func applyEnv(cfg *Config) error {
 	if value, ok := getenvBool("CRABBOX_HYPERV_INIT_PASSWORD"); ok {
 		cfg.HyperV.InitPassword = value
 	}
+	cfg.UTM.CLIPath = expandUserPath(getenv("CRABBOX_UTM_CLI", cfg.UTM.CLIPath))
+	cfg.UTM.Template = getenv("CRABBOX_UTM_TEMPLATE", cfg.UTM.Template)
+	cfg.UTM.User = getenv("CRABBOX_UTM_USER", cfg.UTM.User)
+	cfg.UTM.WorkRoot = getenv("CRABBOX_UTM_WORK_ROOT", cfg.UTM.WorkRoot)
+	cfg.UTM.CPUs = getenvInt("CRABBOX_UTM_CPUS", cfg.UTM.CPUs)
+	cfg.UTM.MemoryMiB = getenvInt("CRABBOX_UTM_MEMORY", cfg.UTM.MemoryMiB)
+	if timeout := os.Getenv("CRABBOX_UTM_STARTUP_TIMEOUT"); timeout != "" {
+		applyLeaseDuration(&cfg.UTM.StartupTimeout, timeout)
+	}
+	if timeout := os.Getenv("CRABBOX_UTM_SHUTDOWN_TIMEOUT"); timeout != "" {
+		applyLeaseDuration(&cfg.UTM.ShutdownTimeout, timeout)
+	}
+	cfg.UTM.BootstrapKey = expandUserPath(getenv("CRABBOX_UTM_BOOTSTRAP_KEY", cfg.UTM.BootstrapKey))
+	cfg.UTM.TemplateManifest = expandUserPath(getenv("CRABBOX_UTM_TEMPLATE_MANIFEST", cfg.UTM.TemplateManifest))
 	cfg.WindowsSandbox.Workdir = getenv("CRABBOX_WINDOWS_SANDBOX_WORKDIR", cfg.WindowsSandbox.Workdir)
 	cfg.WindowsSandbox.TempRoot = expandUserPath(getenv("CRABBOX_WINDOWS_SANDBOX_TEMP_ROOT", cfg.WindowsSandbox.TempRoot))
 	cfg.WindowsSandbox.Networking = getenv("CRABBOX_WINDOWS_SANDBOX_NETWORKING", cfg.WindowsSandbox.Networking)

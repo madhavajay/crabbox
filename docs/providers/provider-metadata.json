@@ -1067,6 +1067,20 @@
     "auth": "API key via UPSTASH_BOX_API_KEY or CRABBOX_UPSTASH_BOX_API_KEY; delegated remote sandbox auth",
     "docs": "upstash-box.md"
   },
+  "utm": {
+    "status": "built-in",
+    "category": "local-vm",
+    "substrate": "UTM QEMU/HVF Windows ARM64 VM",
+    "location": "local",
+    "ssh": "crabbox-managed",
+    "sync": "crabbox-sync",
+    "gpu": "no",
+    "lifecycle": "Crabbox",
+    "cleanup": "exact-claim VM stop and delete",
+    "bestFit": "Local Windows 11 ARM64 testing on Apple Silicon without a paid hypervisor",
+    "caveat": "Experimental; requires UTM, a Windows license, a logged-in macOS session, and a stopped prepared template",
+    "docs": "utm.md"
+  },
   "vast": {
     "status": "built-in",
     "category": "gpu-cloud",
