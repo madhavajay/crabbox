@@ -1,13 +1,14 @@
 # image
 
-`crabbox image` holds the trusted-operator controls for provider base images:
-creating runner images, promoting an AWS AMI as the brokered default, inspecting
-Fast Snapshot Restore, and deleting stale images. Use it for shared base images
-and explicit image cleanup, not for per-scenario state. To save one prepared
-lease and fork that exact scenario later, use
-[`crabbox checkpoint`](checkpoint.md).
+`crabbox image` downloads explicitly requested local installation media and
+holds the trusted-operator controls for provider base images: creating runner
+images, promoting an AWS AMI as the brokered default, inspecting Fast Snapshot
+Restore, and deleting stale images. Use it for shared base images and explicit
+image cleanup, not for per-scenario state. To save one prepared lease and fork
+that exact scenario later, use [`crabbox checkpoint`](checkpoint.md).
 
 ```sh
+crabbox image download --provider utm --output ~/Downloads
 crabbox image create --id cbx_... --name my-runner-20260501-1246 --wait
 crabbox image promote ami-1234567890abcdef0
 crabbox image promote ami-1234567890abcdef0 --target macos --region us-east-1 --type mac2.metal
@@ -17,20 +18,75 @@ crabbox image delete my-managed-image --provider azure --region westeurope
 crabbox image delete my-machine-image --provider gcp --region europe-west1-b --project example-project
 ```
 
-Every `image` subcommand requires a configured coordinator (broker) **and**
-admin-token auth. Set `broker.adminToken` or `CRABBOX_COORDINATOR_ADMIN_TOKEN`
-locally; the Worker validates it against `CRABBOX_ADMIN_TOKEN`. Without an admin
-token the command exits early with `admin command requires broker.adminToken or
-CRABBOX_COORDINATOR_ADMIN_TOKEN`. These commands are intentionally unavailable
-to normal GitHub browser-login users.
+`image create`, `promote`, `fsr-status`, and `delete` require a configured
+coordinator (broker) **and** admin-token auth. Set `broker.adminToken` or
+`CRABBOX_COORDINATOR_ADMIN_TOKEN` locally; the Worker validates it against
+`CRABBOX_ADMIN_TOKEN`. Without an admin token those commands exit early with
+`admin command requires broker.adminToken or
+CRABBOX_COORDINATOR_ADMIN_TOKEN`. `image download` is intentionally local and
+does not contact the coordinator.
 
-Image bytes live in the provider account, never in git or coordinator durable
-state. AWS images are AMIs backed by EBS snapshots; Azure images are managed
-images; GCP images are Compute Engine machine images. Crabbox stores promoted
-AWS AMI metadata per target, architecture, and region so future brokered AWS
-leases can resolve a matching default. Hetzner snapshots/images live in the
-Hetzner project and are selected through `image`/`CRABBOX_HETZNER_IMAGE`;
-Crabbox has no Hetzner create/promote lifecycle commands yet.
+Provider image bytes live in the provider account, never in git or coordinator
+durable state. AWS images are AMIs backed by EBS snapshots; Azure images are
+managed images; GCP images are Compute Engine machine images. Crabbox stores
+promoted AWS AMI metadata per target, architecture, and region so future
+brokered AWS leases can resolve a matching default. Hetzner snapshots/images
+live in the Hetzner project and are selected through
+`image`/`CRABBOX_HETZNER_IMAGE`; Crabbox has no Hetzner create/promote lifecycle
+commands yet. Locally downloaded Windows media remains in the operator-selected
+directory and is never uploaded by Crabbox.
+
+## download
+
+Download an official stable Windows 11 ARM64 ISO for UTM template preparation:
+
+```sh
+crabbox image download --provider utm --language English --output ~/Downloads
+```
+
+Crabbox invokes the reviewed [`wisodown`](https://github.com/ntkrnl64/wisodown)
+CLI as a replaceable subprocess. Install the exact reviewed Rust revision:
+
+```sh
+cargo install \
+  --git https://github.com/ntkrnl64/wisodown \
+  --rev b4a7b5fbf1ff435b4fe098e976fa828de2883423 \
+  --locked \
+  --bin wisodown
+```
+
+The integration accepts `wisodown 0.1.2` only. This deliberate version gate
+prevents an immature human-oriented CLI contract from changing silently.
+Override discovery with `--wisodown-cli` or `CRABBOX_WISODOWN_CLI`.
+
+Flags:
+
+```text
+--provider <name>       local image consumer; currently utm (default utm)
+--language <name>       Microsoft language name (default English)
+--output <directory>    destination directory (default current directory)
+--wisodown-cli <path>   reviewed wisodown executable (default wisodown)
+--sha256 <digest>       optional required ISO SHA-256
+--threads <n>           parallel range requests, 1-32 (default 8)
+--json                  print the resulting path, size, and digest as JSON
+```
+
+Crabbox always requests `--edition arm64` and leaves wisodown's Microsoft hash
+verification enabled. It runs the downloader in a private staging directory,
+accepts exactly one regular `.iso`, computes SHA-256 itself, makes the result
+owner-only, and refuses to overwrite an existing file. Ambient provider and
+broker credentials are removed from the child environment. Supplying
+`--sha256` adds an explicit fail-closed digest requirement.
+
+`wisodown` is GPL-3.0-only. Crabbox neither links nor redistributes it; the
+operator installs and invokes it as a separate program. The downloaded Windows
+ISO is Microsoft software, is not distributed by Crabbox, and does not include
+a Windows license or activation rights. CrystalFetch remains an external
+alternative for Insider, historical, or custom UUP-based media.
+
+This command only acquires installation media. It does not create a UTM VM or
+run an unattended Windows installation, and normal `warmup`/`run` operations
+never invoke it.
 
 ## create
 

@@ -257,11 +257,19 @@ CRABBOX_LIVE=1 CRABBOX_BIN=./bin/crabbox scripts/live-utm-smoke.sh
 The runtime consumes a prepared template; it does not install Windows during
 `run` or `warmup`.
 
-For template preparation:
+For template preparation, the preferred stable-media path is:
 
-1. Prefer an existing official Windows 11 ARM64 ISO supplied by the user.
-2. `wisodown` may be used externally for stable Microsoft media.
-3. CrystalFetch remains an external option for UUP/Insider/custom builds.
+```sh
+crabbox image download --provider utm --language English --output ~/Downloads
+```
+
+This invokes an operator-installed, exact-version-gated `wisodown` subprocess
+to acquire Microsoft's completed Windows 11 ARM64 ISO, verifies the staged
+result, and reports its SHA-256. An existing official ISO remains supported and
+is required when automatic acquisition is unavailable. CrystalFetch remains an
+external option for UUP, Insider, historical, or custom builds. See
+[`crabbox image download`](../commands/image.md#download) for installation,
+license, and integrity details.
 
 Crabbox does not bundle UTM, Windows installation media, `wisodown`,
 CrystalFetch, or a Windows license. Windows licensing and activation remain the

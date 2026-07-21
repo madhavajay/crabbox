@@ -210,7 +210,7 @@ Commands:
   list        List Crabbox machines
   share       Share a lease with users or the owning org
   unshare     Remove lease sharing
-  image       Create provider images and promote brokered AWS runner images
+  image       Download local media and manage provider runner images
   usage       Show cost and usage estimates by user, org, or fleet
   marketplace  Preview the Crabbox credits gateway and smart routing quotes
   admin       Lease admin controls for trusted operators
@@ -290,6 +290,7 @@ Common Flows:
   crabbox admin hosts quota --provider aws --target macos --region eu-west-1 --type mac2.metal
   crabbox admin hosts list --provider aws --target macos --region eu-west-1
   crabbox admin hosts allocate --provider aws --target macos --region eu-west-1 --dry-run
+  crabbox image download --provider utm --output ~/Downloads
   crabbox warmup --actions-runner
   crabbox actions hydrate --id blue-lobster
   crabbox actions dispatch -f testbox_id=cbx_abcdef123456

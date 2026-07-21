@@ -43,7 +43,7 @@ type crabboxKongCLI struct {
 	Tunnel      tunnelKongCmd      `cmd:"" passthrough:"" help:"Forward a lease loopback port to this machine."`
 	Share       shareKongCmd       `cmd:"" passthrough:"" help:"Share a lease with users or the owning org."`
 	Unshare     unshareKongCmd     `cmd:"" passthrough:"" help:"Remove lease sharing."`
-	Image       imageKongCmd       `cmd:"" help:"Create provider images and promote brokered AWS runner images."`
+	Image       imageKongCmd       `cmd:"" help:"Download local media and manage provider runner images."`
 	Usage       usageKongCmd       `cmd:"" passthrough:"" help:"Show cost and usage estimates by user, org, or fleet."`
 	Marketplace marketplaceKongCmd `cmd:"" help:"Preview the Crabbox credits gateway and smart routing quotes."`
 	Admin       adminKongCmd       `cmd:"" help:"Lease admin controls for trusted operators."`
@@ -395,10 +395,14 @@ type cacheVolumesKongCmd struct {
 }
 
 type imageKongCmd struct {
+	Download  imageDownloadKongCmd  `cmd:"" passthrough:"" help:"Download official installation media for a local provider."`
 	Create    imageCreateKongCmd    `cmd:"" passthrough:"" help:"Create a provider image from a brokered lease."`
 	Promote   imagePromoteKongCmd   `cmd:"" passthrough:"" help:"Promote an AMI for brokered AWS runners."`
 	FSRStatus imageFSRStatusKongCmd `cmd:"" name:"fsr-status" passthrough:"" help:"Show AWS Fast Snapshot Restore status for an image."`
 	Delete    imageDeleteKongCmd    `cmd:"" passthrough:"" help:"Delete a provider image."`
+}
+type imageDownloadKongCmd struct {
+	Args []string `arg:"" optional:""`
 }
 type imageCreateKongCmd struct {
 	Args []string `arg:"" optional:""`
@@ -751,6 +755,9 @@ func (c *cacheVolumesKongCmd) Run(ctx context.Context, app App) error {
 	return app.cacheVolumes(ctx, c.Args)
 }
 
+func (c *imageDownloadKongCmd) Run(ctx context.Context, app App) error {
+	return app.imageDownload(ctx, c.Args)
+}
 func (c *imageCreateKongCmd) Run(ctx context.Context, app App) error {
 	return app.imageCreate(ctx, c.Args)
 }
